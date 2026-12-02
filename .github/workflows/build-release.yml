@@ -294,6 +294,32 @@ jobs:
           EOF
           chmod +x stage/bin/ardour9
 
+          # Rewrite Waf's absolute install names so the extracted bundle finds
+          # its own libraries. Homebrew libraries remain external by design.
+          rewrite_macos_libs() {
+            local root="$1" file_path dep prefix
+            while IFS= read -r -d '' file_path; do
+              file "$file_path" | grep -q 'Mach-O' || continue
+              case "$file_path" in
+                "$root"/*/*/*) prefix="@loader_path/../.." ;;
+                "$root"/*/*)   prefix="@loader_path/.." ;;
+                *)             prefix="@loader_path" ;;
+              esac
+              if file "$file_path" | grep -q 'dynamically linked shared library'; then
+                install_name_tool -id "$prefix/$(basename "$file_path")" "$file_path" 2>/dev/null || true
+              fi
+              otool -L "$file_path" | tail -n +2 | awk '{print $1}' | while IFS= read -r dep; do
+                case "$dep" in
+                  "$root"/*)
+                    install_name_tool -change "$dep" "$prefix/$(basename "$dep")" "$file_path" 2>/dev/null || true
+                    ;;
+                esac
+              done
+              codesign --force --sign - "$file_path" >/dev/null 2>&1 || true
+            done < <(find "$root" -type f -print0)
+          }
+          rewrite_macos_libs "$PWD/stage/lib/ardour9"
+
           cat > stage/README-nightly.txt <<'EOF'
           Automated build. No support is provided for these builds.
           Run bin/ardour9 from this directory. The Homebrew libraries used to
