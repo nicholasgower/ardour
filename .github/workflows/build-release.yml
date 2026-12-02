@@ -373,7 +373,7 @@ jobs:
     needs:
       - prepare
       - build
-    if: ${{ always() && needs.prepare.result == 'success' }}
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.prepare.outputs.nightly == 'true' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
