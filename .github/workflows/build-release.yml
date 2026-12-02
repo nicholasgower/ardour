@@ -260,8 +260,10 @@ jobs:
             fi
           done
 
-          export CFLAGS="-I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
-          export CXXFLAGS="-I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
+          # Darwin's clang does not support the GCC alias attributes used by
+          # the bundled ydk/ytk alias tables.
+          export CFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
+          export CXXFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
           export LDFLAGS="-L$GETTEXT_PREFIX/lib -L$BREW_PREFIX/lib"
           python3 waf configure --prefix="$PWD/stage" --configdir=share \
             --also-include="$EXTRA_INCLUDE" \
