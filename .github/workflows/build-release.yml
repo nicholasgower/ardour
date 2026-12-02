@@ -226,6 +226,10 @@ jobs:
           mkdir -p dist
           tar -C stage -czf "dist/ardour-${VERSION}-linux-${{ matrix.arch }}.tar.gz" .
 
+      # The official macOS build documentation uses a source-built dependency
+      # stack (and tools/osx_packaging/osx_build) and warns that Homebrew is
+      # not a supported basis. This workflow uses Homebrew to keep a nightly
+      # CI build practical, adding the include paths that its .pc files omit.
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
         shell: bash
