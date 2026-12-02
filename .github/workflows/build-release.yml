@@ -237,7 +237,7 @@ jobs:
             pkg-config autoconf automake libtool cmake \
             glibmm@2.66 libsigc++@2 cairomm@1.14 pangomm@2.46 \
             libxml2 libarchive libogg flac libsndfile libsamplerate \
-            fftw liblo taglib readline lrdf lilv serd sord sratom suil lv2 \
+            fftw liblo taglib readline lrdf raptor lilv serd sord sratom suil lv2 \
             rubberband boost aubio vamp-plugin-sdk libwebsockets jack \
             libusb libpng libjpeg-turbo gettext
 
@@ -251,9 +251,10 @@ jobs:
 
           BREW_PREFIX=$(brew --prefix)
           GETTEXT_PREFIX=$(brew --prefix gettext)
-          EXTRA_INCLUDE="$BREW_PREFIX/include"
-          EXTRA_LIB="$BREW_PREFIX/lib"
-          for formula in gettext libxml2 readline libarchive; do
+          RAPTOR_PREFIX=$(brew --prefix raptor)
+          EXTRA_INCLUDE="$BREW_PREFIX/include,$RAPTOR_PREFIX/include/raptor2"
+          EXTRA_LIB="$BREW_PREFIX/lib,$RAPTOR_PREFIX/lib"
+          for formula in gettext libxml2 readline libarchive raptor; do
             prefix=$(brew --prefix "$formula" 2>/dev/null || true)
             if [ -n "$prefix" ]; then
               export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -263,9 +264,10 @@ jobs:
           done
 
           # Darwin's clang does not support the GCC alias attributes used by
-          # the bundled ydk/ytk alias tables.
-          export CFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
-          export CXXFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
+          # the bundled ydk/ytk alias tables. Homebrew's lrdf headers also
+          # need raptor's include directory explicitly.
+          export CFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$RAPTOR_PREFIX/include/raptor2 -I$BREW_PREFIX/include"
+          export CXXFLAGS="-DDISABLE_VISIBILITY -I$GETTEXT_PREFIX/include -I$RAPTOR_PREFIX/include/raptor2 -I$BREW_PREFIX/include"
           export LDFLAGS="-L$GETTEXT_PREFIX/lib -L$BREW_PREFIX/lib"
           python3 waf configure --prefix="$PWD/stage" --configdir=share \
             --also-include="$EXTRA_INCLUDE" \
