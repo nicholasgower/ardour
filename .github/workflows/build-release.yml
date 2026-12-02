@@ -137,12 +137,19 @@ jobs:
           - name: Linux x86_64
             os: ubuntu-24.04
             artifact: ardour-linux-x86_64
+            arch: x86_64
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+            artifact: ardour-linux-arm64
+            arch: arm64
           - name: macOS arm64
             os: macos-15
             artifact: ardour-macos-arm64
+            arch: arm64
           - name: Windows x86_64
             os: windows-2022
             artifact: ardour-windows-x86_64
+            arch: x86_64
     steps:
       - name: Check out source
         uses: actions/checkout@v5
@@ -217,7 +224,7 @@ jobs:
           EOF
 
           mkdir -p dist
-          tar -C stage -czf "dist/ardour-${VERSION}-linux-x86_64.tar.gz" .
+          tar -C stage -czf "dist/ardour-${VERSION}-linux-${{ matrix.arch }}.tar.gz" .
 
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
@@ -294,7 +301,7 @@ jobs:
           EOF
 
           mkdir -p dist
-          tar -C stage -czf "dist/ardour-${VERSION}-macos-arm64.tar.gz" .
+          tar -C stage -czf "dist/ardour-${VERSION}-macos-${{ matrix.arch }}.tar.gz" .
 
       - name: Set up MSYS2 (Windows)
         if: runner.os == 'Windows'
@@ -467,7 +474,7 @@ jobs:
             echo
             echo "Workflow run: $RUN_URL"
             echo
-            echo "Platforms: Linux x86_64, macOS arm64, Windows x86_64."
+            echo "Platforms: Linux x86_64/arm64, macOS arm64, Windows x86_64."
             echo "A missing artifact means that platform's build failed in this run."
           } >> notes.md
 
