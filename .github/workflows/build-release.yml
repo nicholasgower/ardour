@@ -129,7 +129,7 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: read
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -450,98 +450,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Publish release
-    needs:
-      - prepare
-      - build
-    if: ${{ always() && needs.prepare.result == 'success' && (needs.prepare.outputs.nightly == 'true' || needs.build.result == 'success') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v7
+      # Build jobs check out the tag, which may predate this workflow. Fetch
+      # the publishing helper from the default branch so old tags work too.
+      - name: Check out release tooling
+        uses: actions/checkout@v5
         with:
-          path: artifacts
-          pattern: ardour-*
-          merge-multiple: true
-        continue-on-error: true
+          ref: ${{ github.event.repository.default_branch }}
+          path: .release-tools
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Show artifacts
-        shell: bash
-        run: |
-          if [ -d artifacts ]; then
-            find artifacts -type f -printf '%p %s bytes\n' | sort
-          else
-            echo "No artifacts were produced"
-          fi
-
-      - name: Create or update GitHub release
+      # Publish immediately: a platform does not wait for the other matrix jobs.
+      - name: Publish this platform
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
           NIGHTLY: ${{ needs.prepare.outputs.nightly }}
           SHA: ${{ needs.prepare.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-
-          if [ "$NIGHTLY" = "true" ]; then
-            title="Nightly $(date -u +%Y-%m-%d)"
-            {
-              echo "Automated nightly build of master at \`$SHA\`."
-              echo
-              echo "These builds are unsupported. Use them for testing only."
-            } > notes.md
-          else
-            title="Ardour $TAG"
-            {
-              echo "Release build of tag \`$TAG\` at \`$SHA\`."
-              echo
-              echo "Built automatically by GitHub Actions. These builds are unsupported."
-            } > notes.md
-          fi
-
-          {
-            echo
-            echo "Workflow run: $RUN_URL"
-            echo
-            echo "Platforms: Linux x86_64/arm64, macOS arm64, Windows x86_64."
-            echo "A missing artifact means that platform's build failed in this run."
-          } >> notes.md
-
-          # Keep one rolling nightly tag/release, moving it to the current commit.
-          if [ "$NIGHTLY" = "true" ]; then
-            gh api "repos/$GH_REPO/git/refs/tags/$TAG" -X PATCH \
-              -f sha="$SHA" -F force=true >/dev/null 2>&1 || \
-            gh api "repos/$GH_REPO/git/refs" -X POST \
-              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
-          fi
-
-          assets=()
-          while IFS= read -r -d '' file; do
-            assets+=("$file")
-          done < <(find artifacts -type f -print0 2>/dev/null || true)
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ "$NIGHTLY" = "true" ]; then
-              gh release edit "$TAG" --title "$title" --notes-file notes.md --target "$SHA" --prerelease
-            else
-              gh release edit "$TAG" --title "$title" --notes-file notes.md
-            fi
-            if [ "${#assets[@]}" -gt 0 ]; then
-              gh release upload "$TAG" "${assets[@]}" --clobber
-            fi
-          else
-            if [ "$NIGHTLY" = "true" ]; then
-              gh release create "$TAG" --verify-tag --title "$title" \
-                --notes-file notes.md --prerelease "${assets[@]}"
-            else
-              gh release create "$TAG" --verify-tag --title "$title" \
-                --notes-file notes.md "${assets[@]}"
-            fi
-          fi
+        run: bash .release-tools/.github/scripts/publish-release.sh dist/*
