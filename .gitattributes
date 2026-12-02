@@ -1,2 +1,5 @@
 /* export-ignore
 /README-GITHUB.txt -export-ignore
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
