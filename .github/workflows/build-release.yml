@@ -230,7 +230,6 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          brew update
           brew install \
             pkg-config autoconf automake libtool cmake \
             glibmm@2.66 libsigc++@2 cairomm@1.14 pangomm@2.46 \
