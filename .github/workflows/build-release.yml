@@ -240,17 +240,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          for formula in libxml2 readline libarchive; do
+          BREW_PREFIX=$(brew --prefix)
+          GETTEXT_PREFIX=$(brew --prefix gettext)
+          for formula in libxml2 readline libarchive gettext; do
             prefix=$(brew --prefix "$formula" 2>/dev/null || true)
             if [ -n "$prefix" ]; then
               export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
             fi
           done
 
-          BREW_PREFIX=$(brew --prefix)
-          export CFLAGS="-I$BREW_PREFIX/include"
-          export CXXFLAGS="-I$BREW_PREFIX/include"
-          export LDFLAGS="-L$BREW_PREFIX/lib"
+          export CFLAGS="-I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
+          export CXXFLAGS="-I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
+          export LDFLAGS="-L$GETTEXT_PREFIX/lib -L$BREW_PREFIX/lib"
           python3 waf configure --prefix="$PWD/stage" --configdir=share \
             --also-include="$BREW_PREFIX/include" \
             --also-libdir="$BREW_PREFIX/lib" \
