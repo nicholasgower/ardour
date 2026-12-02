@@ -96,7 +96,7 @@ jobs:
           fi
 
           if [ "$nightly" = true ]; then
-            version="nightly-$(date -u +%Y%m%d)"
+            version="nightly"
           else
             version="$tag"
           fi
@@ -242,10 +242,14 @@ jobs:
 
           BREW_PREFIX=$(brew --prefix)
           GETTEXT_PREFIX=$(brew --prefix gettext)
-          for formula in libxml2 readline libarchive gettext; do
+          EXTRA_INCLUDE="$BREW_PREFIX/include"
+          EXTRA_LIB="$BREW_PREFIX/lib"
+          for formula in gettext libxml2 readline libarchive; do
             prefix=$(brew --prefix "$formula" 2>/dev/null || true)
             if [ -n "$prefix" ]; then
               export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+              EXTRA_INCLUDE="$EXTRA_INCLUDE,$prefix/include"
+              EXTRA_LIB="$EXTRA_LIB,$prefix/lib"
             fi
           done
 
@@ -253,8 +257,8 @@ jobs:
           export CXXFLAGS="-I$GETTEXT_PREFIX/include -I$BREW_PREFIX/include"
           export LDFLAGS="-L$GETTEXT_PREFIX/lib -L$BREW_PREFIX/lib"
           python3 waf configure --prefix="$PWD/stage" --configdir=share \
-            --also-include="$BREW_PREFIX/include" \
-            --also-libdir="$BREW_PREFIX/lib" \
+            --also-include="$EXTRA_INCLUDE" \
+            --also-libdir="$EXTRA_LIB" \
             --optimize --cxx17 --ptformat
           python3 waf -j"$(sysctl -n hw.ncpu)"
           python3 waf install
@@ -444,7 +448,7 @@ jobs:
           set -euo pipefail
 
           if [ "$NIGHTLY" = "true" ]; then
-            title="Nightly $VERSION"
+            title="Nightly $(date -u +%Y-%m-%d)"
             {
               echo "Automated nightly build of master at \`$SHA\`."
               echo
