@@ -411,14 +411,18 @@ jobs:
             local f dll base
             for f in "$@"; do
               [ -e "$f" ] || continue
-              ldd "$f" 2>/dev/null | awk '{print $3}' | grep -i 'ucrt64/bin/' | while read -r dll; do
-                dll=$(cygpath -u "$dll")
-                base=$(basename "$dll")
-                if [ ! -f "stage/lib/ardour9/$base" ]; then
-                  cp "$dll" "stage/lib/ardour9/$base"
-                  copy_deps "stage/lib/ardour9/$base"
-                fi
-              done
+              # Do not let a DLL with no UCRT64 dependency (or a failing ldd)
+              # abort the whole script under `set -euo pipefail`.
+              { ldd "$f" 2>/dev/null || true; } | \
+                awk 'tolower($3) ~ /ucrt64/ {print $3}' | \
+                while read -r dll; do
+                  dll=$(cygpath -u "$dll")
+                  base=$(basename "$dll")
+                  if [ ! -f "stage/lib/ardour9/$base" ]; then
+                    cp "$dll" "stage/lib/ardour9/$base"
+                    copy_deps "stage/lib/ardour9/$base"
+                  fi
+                done
             done
           }
           copy_deps stage/lib/ardour9/*.exe stage/lib/ardour9/*.dll
