@@ -247,7 +247,14 @@ jobs:
             fi
           done
 
-          python3 waf configure --prefix="$PWD/stage" --configdir=share --optimize --cxx17 --ptformat
+          BREW_PREFIX=$(brew --prefix)
+          export CFLAGS="-I$BREW_PREFIX/include"
+          export CXXFLAGS="-I$BREW_PREFIX/include"
+          export LDFLAGS="-L$BREW_PREFIX/lib"
+          python3 waf configure --prefix="$PWD/stage" --configdir=share \
+            --also-include="$BREW_PREFIX/include" \
+            --also-libdir="$BREW_PREFIX/lib" \
+            --optimize --cxx17 --ptformat
           python3 waf -j"$(sysctl -n hw.ncpu)"
           python3 waf install
 
@@ -335,6 +342,7 @@ jobs:
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           export PATH="/ucrt64/bin:$PATH"
           PYTHON=/ucrt64/bin/python.exe
+          RAPTOR2_INCLUDE=$(cygpath -m /ucrt64/include/raptor2)
 
           "$PYTHON" waf configure \
             --prefix="$PWD/stage" \
@@ -342,6 +350,7 @@ jobs:
             --check-c-compiler=gcc \
             --check-cxx-compiler=g++ \
             --dist-target=mingw \
+            --also-include="$RAPTOR2_INCLUDE" \
             --optimize \
             --cxx17 \
             --ptformat \
@@ -354,7 +363,8 @@ jobs:
             local f dll base
             for f in "$@"; do
               [ -e "$f" ] || continue
-              ldd "$f" 2>/dev/null | awk '{print $3}' | grep -i '^/ucrt64/bin/' | while read -r dll; do
+              ldd "$f" 2>/dev/null | awk '{print $3}' | grep -i 'ucrt64/bin/' | while read -r dll; do
+                dll=$(cygpath -u "$dll")
                 base=$(basename "$dll")
                 if [ ! -f "stage/lib/ardour9/$base" ]; then
                   cp "$dll" "stage/lib/ardour9/$base"
