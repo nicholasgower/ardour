@@ -53,7 +53,7 @@ if [ "$NIGHTLY" = "true" ]; then
   gh api "repos/$GH_REPO/git/refs/tags/$TAG" -X PATCH \
     -f sha="$SHA" -F force=true >/dev/null 2>&1 || \
   gh api "repos/$GH_REPO/git/refs" -X POST \
-    -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+    -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null 2>&1 || true
 fi
 
 # Several matrix jobs finish at different times. Only one needs to create the
