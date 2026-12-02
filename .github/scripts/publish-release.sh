@@ -18,8 +18,7 @@ if [ "$#" -eq 0 ]; then
   exit 1
 fi
 
-notes_file=$(mktemp)
-trap 'rm -f "$notes_file"' EXIT
+notes_file="release-notes.md"
 
 if [ "$NIGHTLY" = "true" ]; then
   title="Nightly $(date -u +%Y-%m-%d)"
