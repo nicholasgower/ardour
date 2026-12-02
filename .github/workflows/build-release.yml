@@ -1,0 +1,462 @@
+name: Build and release
+
+# Nightly builds run from master. Tag pushes and manual dispatches build the
+# requested tag and publish a normal release. The tag-sync workflow dispatches
+# this workflow for tags it mirrors from upstream (a GITHUB_TOKEN tag push does
+# not start a push-triggered workflow).
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    tags:
+      - '*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and release (for example 9.10). Leave empty for a nightly from master.
+        required: false
+        type: string
+      ref:
+        description: Optional branch, tag or SHA for a nightly build. Ignored when tag is set.
+        required: false
+        type: string
+  repository_dispatch:
+    types:
+      - upstream-tag
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.event_name }}-${{ github.event.inputs.tag || github.event.client_payload.tag || github.ref_name || 'nightly' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    if: ${{ github.event_name != 'push' || !startsWith(github.ref_name, 'nightly') }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
+      version: ${{ steps.meta.outputs.version }}
+      nightly: ${{ steps.meta.outputs.nightly }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Resolve tag and ref
+        id: meta
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
+          EVENT_TAG: ${{ github.ref_name }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          nightly=false
+          tag=""
+          ref=""
+
+          case "$EVENT" in
+            schedule)
+              nightly=true
+              tag="nightly"
+              ref="${INPUT_REF:-master}"
+              ;;
+            push)
+              tag="$EVENT_TAG"
+              ref="$EVENT_REF"
+              ;;
+            repository_dispatch)
+              tag="$DISPATCH_TAG"
+              ref="refs/tags/$tag"
+              ;;
+            workflow_dispatch)
+              if [ -n "$INPUT_TAG" ]; then
+                tag="$INPUT_TAG"
+                ref="refs/tags/$tag"
+              else
+                nightly=true
+                tag="nightly"
+                ref="${INPUT_REF:-master}"
+              fi
+              ;;
+            *)
+              echo "Unsupported event: $EVENT" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ -z "$tag" ] || [ -z "$ref" ]; then
+            echo "Could not resolve a tag/ref for this run" >&2
+            exit 1
+          fi
+
+          if [ "$nightly" = true ]; then
+            version="nightly-$(date -u +%Y%m%d)"
+          else
+            version="$tag"
+          fi
+          # Artifact names cannot contain slashes, unlike some git tags.
+          version=${version//\//-}
+
+          {
+            echo "tag=$tag"
+            echo "ref=$ref"
+            echo "version=$version"
+            echo "nightly=$nightly"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Building $tag from $ref (version label: $version, nightly: $nightly)"
+
+      - name: Check out resolved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record commit
+        id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+            artifact: ardour-linux-x86_64
+          - name: macOS arm64
+            os: macos-14
+            artifact: ardour-macos-arm64
+          - name: Windows x86_64
+            os: windows-2022
+            artifact: ardour-windows-x86_64
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Show source version
+        shell: bash
+        run: |
+          git describe --tags --always
+          git rev-parse HEAD
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config python3 git curl unzip zip \
+            gettext intltool autoconf automake libtool \
+            libglibmm-2.4-dev libsigc++-2.0-dev libxml2-dev libsndfile1-dev \
+            libsamplerate0-dev libfftw3-dev liblo-dev libtag1-dev libreadline-dev \
+            liblrdf0-dev liblilv-dev libserd-dev libsord-dev libsratom-dev \
+            libcurl4-openssl-dev libwebsockets-dev libpangomm-1.4-dev libcairomm-1.0-dev \
+            libsuil-dev lv2-dev librubberband-dev libusb-1.0-0-dev libudev-dev \
+            libarchive-dev libboost-dev libpng-dev libjpeg-dev libfreetype6-dev \
+            libfontconfig1-dev libasound2-dev libpulse-dev libjack-jackd2-dev \
+            vamp-plugin-sdk libaubio-dev libogg-dev libflac-dev libxt-dev
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 waf configure --prefix="$PWD/stage" --configdir=share --optimize --cxx17 --ptformat
+          python3 waf -j"$(nproc)"
+          python3 waf install
+
+          # Make the installed launcher independent of the build-machine prefix.
+          cat > stage/bin/ardour9 <<'EOF'
+          #!/bin/sh
+          here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+          exe=""
+          for candidate in "$here"/lib/ardour9/ardour-[0-9]*; do
+            if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+              exe="$candidate"
+              break
+            fi
+          done
+          if [ -z "$exe" ]; then
+            echo "Ardour executable not found under $here/lib/ardour9" >&2
+            exit 1
+          fi
+          export GTK_PATH="$here/etc/ardour9:$here/lib/ardour9${GTK_PATH:+:$GTK_PATH}"
+          export LD_LIBRARY_PATH="$here/lib/ardour9${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export ARDOUR_DATA_PATH="$here/share/ardour9"
+          export ARDOUR_CONFIG_PATH="$here/etc/ardour9"
+          export ARDOUR_DLL_PATH="$here/lib/ardour9"
+          export VAMP_PATH="$here/lib/ardour9/vamp${VAMP_PATH:+:$VAMP_PATH}"
+          exec "$exe" "$@"
+          EOF
+          chmod +x stage/bin/ardour9
+
+          cat > stage/README-nightly.txt <<'EOF'
+          Automated build. No support is provided for these builds.
+          Run bin/ardour9 from this directory. System development libraries are
+          still required at runtime (GTK2, glib, pango, cairo, JACK, ALSA, etc.).
+          EOF
+
+          mkdir -p dist
+          tar -C stage -czf "dist/ardour-${VERSION}-linux-x86_64.tar.gz" .
+
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew update
+          brew install \
+            pkg-config autoconf automake libtool cmake \
+            glibmm@2.66 libsigc++@2 cairomm@1.14 pangomm@2.46 \
+            libxml2 libarchive libogg flac libsndfile libsamplerate \
+            fftw liblo taglib readline lrdf lilv serd sord sratom suil lv2 \
+            rubberband boost aubio vamp-plugin-sdk libwebsockets jack \
+            libusb libpng libjpeg-turbo gettext
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          for formula in libxml2 readline libarchive; do
+            prefix=$(brew --prefix "$formula" 2>/dev/null || true)
+            if [ -n "$prefix" ]; then
+              export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+            fi
+          done
+
+          python3 waf configure --prefix="$PWD/stage" --configdir=share --optimize --cxx17 --ptformat
+          python3 waf -j"$(sysctl -n hw.ncpu)"
+          python3 waf install
+
+          cat > stage/README-nightly.txt <<'EOF'
+          Automated build. No support is provided for these builds.
+          Run bin/ardour9 from this directory. The Homebrew libraries used to
+          build it must be installed on the machine that runs it.
+          EOF
+
+          mkdir -p dist
+          tar -C stage -czf "dist/ardour-${VERSION}-macos-arm64.tar.gz" .
+
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git unzip zip make pkgconf coreutils perl
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-glibmm
+            mingw-w64-ucrt-x86_64-libsndfile
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-libarchive
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-liblo
+            mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-vamp-plugin-sdk
+            mingw-w64-ucrt-x86_64-rubberband
+            mingw-w64-ucrt-x86_64-aubio
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-cairomm
+            mingw-w64-ucrt-x86_64-pangomm
+            mingw-w64-ucrt-x86_64-jack2
+            mingw-w64-ucrt-x86_64-serd
+            mingw-w64-ucrt-x86_64-sord
+            mingw-w64-ucrt-x86_64-sratom
+            mingw-w64-ucrt-x86_64-lilv
+            mingw-w64-ucrt-x86_64-libwebsockets
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-lrdf
+            mingw-w64-ucrt-x86_64-libsamplerate
+            mingw-w64-ucrt-x86_64-libogg
+            mingw-w64-ucrt-x86_64-flac
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-gettext-tools
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          export PATH="/ucrt64/bin:$PATH"
+          PYTHON=/ucrt64/bin/python.exe
+
+          "$PYTHON" waf configure \
+            --prefix="$PWD/stage" \
+            --configdir=share \
+            --dist-target=mingw \
+            --optimize \
+            --cxx17 \
+            --ptformat \
+            --no-dr-mingw
+          "$PYTHON" waf -j"$(nproc)"
+          "$PYTHON" waf install
+
+          # Collect the MSYS2 runtime DLLs the executable actually needs.
+          copy_deps() {
+            local f dll base
+            for f in "$@"; do
+              [ -e "$f" ] || continue
+              ldd "$f" 2>/dev/null | awk '{print $3}' | grep -i '^/ucrt64/bin/' | while read -r dll; do
+                base=$(basename "$dll")
+                if [ ! -f "stage/lib/ardour9/$base" ]; then
+                  cp "$dll" "stage/lib/ardour9/$base"
+                  copy_deps "stage/lib/ardour9/$base"
+                fi
+              done
+            done
+          }
+          copy_deps stage/lib/ardour9/*.exe stage/lib/ardour9/*.dll
+
+          cat > stage/run-ardour.bat <<'EOF'
+          @echo off
+          setlocal
+          for %%f in ("%~dp0lib\ardour9\ardour-*.exe") do (
+            start "" "%%~f"
+            exit /b 0
+          )
+          echo Could not find the Ardour executable.
+          pause
+          EOF
+
+          cat > stage/README-nightly.txt <<'EOF'
+          Automated build. No support is provided for these builds.
+          Run run-ardour.bat, or the executable under lib\ardour9.
+          EOF
+
+          mkdir -p dist
+          (cd stage && zip -q -r "../dist/ardour-${VERSION}-windows-x86_64.zip" .)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-${{ needs.prepare.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    needs:
+      - prepare
+      - build
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: ardour-*
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Show artifacts
+        shell: bash
+        run: |
+          if [ -d artifacts ]; then
+            find artifacts -type f -printf '%p %s bytes\n' | sort
+          else
+            echo "No artifacts were produced"
+          fi
+
+      - name: Create or update GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NIGHTLY: ${{ needs.prepare.outputs.nightly }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ "$NIGHTLY" = "true" ]; then
+            title="Nightly $VERSION"
+            {
+              echo "Automated nightly build of master at \`$SHA\`."
+              echo
+              echo "These builds are unsupported. Use them for testing only."
+            } > notes.md
+          else
+            title="Ardour $TAG"
+            {
+              echo "Release build of tag \`$TAG\` at \`$SHA\`."
+              echo
+              echo "Built automatically by GitHub Actions. These builds are unsupported."
+            } > notes.md
+          fi
+
+          {
+            echo
+            echo "Workflow run: $RUN_URL"
+            echo
+            echo "Platforms: Linux x86_64, macOS arm64, Windows x86_64."
+            echo "A missing artifact means that platform's build failed in this run."
+          } >> notes.md
+
+          # Keep one rolling nightly tag/release, moving it to the current commit.
+          if [ "$NIGHTLY" = "true" ]; then
+            gh api "repos/$GH_REPO/git/refs/tags/$TAG" -X PATCH \
+              -f sha="$SHA" -F force=true >/dev/null 2>&1 || \
+            gh api "repos/$GH_REPO/git/refs" -X POST \
+              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+          fi
+
+          assets=()
+          while IFS= read -r -d '' file; do
+            assets+=("$file")
+          done < <(find artifacts -type f -print0 2>/dev/null || true)
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$NIGHTLY" = "true" ]; then
+              gh release edit "$TAG" --title "$title" --notes-file notes.md --target "$SHA" --prerelease
+            else
+              gh release edit "$TAG" --title "$title" --notes-file notes.md
+            fi
+            if [ "${#assets[@]}" -gt 0 ]; then
+              gh release upload "$TAG" "${assets[@]}" --clobber
+            fi
+          else
+            if [ "$NIGHTLY" = "true" ]; then
+              gh release create "$TAG" --verify-tag --title "$title" \
+                --notes-file notes.md --prerelease "${assets[@]}"
+            else
+              gh release create "$TAG" --verify-tag --title "$title" \
+                --notes-file notes.md "${assets[@]}"
+            fi
+          fi

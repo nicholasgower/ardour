@@ -1,0 +1,67 @@
+name: Sync upstream tags
+
+# Mirror tags from the official Ardour repository. A tag push made with the
+# workflow token does not start a push-triggered run, so each new tag is also
+# dispatched to the release workflow explicitly.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream-tags
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror tags
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Fetch and publish new tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          before=$(git tag --sort=refname)
+          git fetch --tags https://github.com/Ardour/ardour.git
+          after=$(git tag --sort=refname)
+
+          new_tags=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed '/^$/d')
+
+          if [ -z "$new_tags" ]; then
+            echo "No new upstream tags."
+            exit 0
+          fi
+
+          echo "New upstream tags:"
+          printf '%s\n' "$new_tags"
+
+          git push origin --tags
+
+          count=$(printf '%s\n' "$new_tags" | wc -l)
+          if [ "$count" -gt 5 ]; then
+            echo "More than 5 new tags: assuming an initial mirror, not dispatching releases."
+            exit 0
+          fi
+
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "Dispatching release build for $tag"
+            gh workflow run build-release.yml --ref master -f tag="$tag"
+            sleep 5
+          done <<< "$new_tags"
