@@ -251,6 +251,30 @@ jobs:
           python3 waf -j"$(sysctl -n hw.ncpu)"
           python3 waf install
 
+          # Make the installed launcher independent of the build-machine prefix.
+          cat > stage/bin/ardour9 <<'EOF'
+          #!/bin/sh
+          here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+          exe=""
+          for candidate in "$here"/lib/ardour9/ardour-[0-9]*; do
+            if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+              exe="$candidate"
+              break
+            fi
+          done
+          if [ -z "$exe" ]; then
+            echo "Ardour executable not found under $here/lib/ardour9" >&2
+            exit 1
+          fi
+          export DYLD_LIBRARY_PATH="$here/lib/ardour9${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          export ARDOUR_DATA_PATH="$here/share/ardour9"
+          export ARDOUR_CONFIG_PATH="$here/etc/ardour9"
+          export ARDOUR_DLL_PATH="$here/lib/ardour9"
+          export VAMP_PATH="$here/lib/ardour9/vamp${VAMP_PATH:+:$VAMP_PATH}"
+          exec "$exe" "$@"
+          EOF
+          chmod +x stage/bin/ardour9
+
           cat > stage/README-nightly.txt <<'EOF'
           Automated build. No support is provided for these builds.
           Run bin/ardour9 from this directory. The Homebrew libraries used to
